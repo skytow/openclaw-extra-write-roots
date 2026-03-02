@@ -269,6 +269,11 @@ export type FsToolsConfig = {
    * Default: false (unrestricted, matches legacy behavior).
    */
   workspaceOnly?: boolean;
+  /**
+   * Additional absolute directory paths that write/edit tools may target,
+   * even when `workspaceOnly` is true. Each entry must be an absolute path.
+   */
+  extraWriteRoots?: string[];
 };
 
 export type AgentToolsConfig = {

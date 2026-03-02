@@ -418,8 +418,27 @@ const ToolExecSchema = z.object(ToolExecBaseShape).strict().optional();
 const ToolFsSchema = z
   .object({
     workspaceOnly: z.boolean().optional(),
+    /**
+     * Additional absolute directory paths that write/edit tools may target,
+     * even when `workspaceOnly` is true. Each entry must be an absolute path.
+     */
+    extraWriteRoots: z.array(z.string()).optional(),
   })
   .strict()
+  .superRefine((data, ctx) => {
+    if (data.extraWriteRoots) {
+      for (let i = 0; i < data.extraWriteRoots.length; i += 1) {
+        const entry = data.extraWriteRoots[i]?.trim() ?? "";
+        if (!entry.startsWith("/")) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["extraWriteRoots", i],
+            message: `extraWriteRoots entries must be absolute paths (got "${entry}")`,
+          });
+        }
+      }
+    }
+  })
   .optional();
 
 const ToolLoopDetectionDetectorSchema = z

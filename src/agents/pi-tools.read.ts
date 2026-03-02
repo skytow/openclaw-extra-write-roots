@@ -672,14 +672,40 @@ export function createSandboxedEditTool(params: SandboxToolParams) {
   return wrapToolParamNormalization(base, CLAUDE_PARAM_GROUPS.edit);
 }
 
-export function createHostWorkspaceWriteTool(root: string, options?: { workspaceOnly?: boolean }) {
+type HostToolFsOptions = {
+  workspaceOnly?: boolean;
+  extraWriteRoots?: string[];
+};
+
+/**
+ * Check whether `candidate` is strictly within one of the extra write roots.
+ * Returns the resolved root if found, undefined otherwise.
+ */
+function findMatchingExtraWriteRoot(
+  candidate: string,
+  extraWriteRoots?: string[],
+): string | undefined {
+  if (!extraWriteRoots || extraWriteRoots.length === 0) {
+    return undefined;
+  }
+  const resolved = path.resolve(candidate);
+  for (const extra of extraWriteRoots) {
+    const extraResolved = path.resolve(extra);
+    if (resolved === extraResolved || resolved.startsWith(`${extraResolved}/`)) {
+      return extraResolved;
+    }
+  }
+  return undefined;
+}
+
+export function createHostWorkspaceWriteTool(root: string, options?: HostToolFsOptions) {
   const base = createWriteTool(root, {
     operations: createHostWriteOperations(root, options),
   }) as unknown as AnyAgentTool;
   return wrapToolParamNormalization(base, CLAUDE_PARAM_GROUPS.write);
 }
 
-export function createHostWorkspaceEditTool(root: string, options?: { workspaceOnly?: boolean }) {
+export function createHostWorkspaceEditTool(root: string, options?: HostToolFsOptions) {
   const base = createEditTool(root, {
     operations: createHostEditOperations(root, options),
   }) as unknown as AnyAgentTool;
@@ -762,8 +788,9 @@ function createSandboxEditOperations(params: SandboxToolParams) {
   } as const;
 }
 
-function createHostWriteOperations(root: string, options?: { workspaceOnly?: boolean }) {
+function createHostWriteOperations(root: string, options?: HostToolFsOptions) {
   const workspaceOnly = options?.workspaceOnly ?? false;
+  const extraWriteRoots = options?.extraWriteRoots;
 
   if (!workspaceOnly) {
     // When workspaceOnly is false, allow writes anywhere on the host
@@ -781,15 +808,29 @@ function createHostWriteOperations(root: string, options?: { workspaceOnly?: boo
     } as const;
   }
 
-  // When workspaceOnly is true, enforce workspace boundary
+  // When workspaceOnly is true, enforce workspace boundary (with extra roots)
   return {
     mkdir: async (dir: string) => {
+      const extraRoot = findMatchingExtraWriteRoot(dir, extraWriteRoots);
+      if (extraRoot) {
+        const resolved = path.resolve(dir);
+        await fs.mkdir(resolved, { recursive: true });
+        return;
+      }
       const relative = toRelativePathInRoot(root, dir, { allowRoot: true });
       const resolved = relative ? path.resolve(root, relative) : path.resolve(root);
       await assertSandboxPath({ filePath: resolved, cwd: root, root });
       await fs.mkdir(resolved, { recursive: true });
     },
     writeFile: async (absolutePath: string, content: string) => {
+      const extraRoot = findMatchingExtraWriteRoot(absolutePath, extraWriteRoots);
+      if (extraRoot) {
+        const resolved = path.resolve(absolutePath);
+        const dir = path.dirname(resolved);
+        await fs.mkdir(dir, { recursive: true });
+        await fs.writeFile(resolved, content, "utf-8");
+        return;
+      }
       const relative = toRelativePathInRoot(root, absolutePath);
       await writeFileWithinRoot({
         rootDir: root,
@@ -801,8 +842,9 @@ function createHostWriteOperations(root: string, options?: { workspaceOnly?: boo
   } as const;
 }
 
-function createHostEditOperations(root: string, options?: { workspaceOnly?: boolean }) {
+function createHostEditOperations(root: string, options?: HostToolFsOptions) {
   const workspaceOnly = options?.workspaceOnly ?? false;
+  const extraWriteRoots = options?.extraWriteRoots;
 
   if (!workspaceOnly) {
     // When workspaceOnly is false, allow edits anywhere on the host
@@ -824,9 +866,14 @@ function createHostEditOperations(root: string, options?: { workspaceOnly?: bool
     } as const;
   }
 
-  // When workspaceOnly is true, enforce workspace boundary
+  // When workspaceOnly is true, enforce workspace boundary (with extra roots)
   return {
     readFile: async (absolutePath: string) => {
+      const extraRoot = findMatchingExtraWriteRoot(absolutePath, extraWriteRoots);
+      if (extraRoot) {
+        const resolved = path.resolve(absolutePath);
+        return await fs.readFile(resolved);
+      }
       const relative = toRelativePathInRoot(root, absolutePath);
       const safeRead = await readFileWithinRoot({
         rootDir: root,
@@ -835,6 +882,14 @@ function createHostEditOperations(root: string, options?: { workspaceOnly?: bool
       return safeRead.buffer;
     },
     writeFile: async (absolutePath: string, content: string) => {
+      const extraRoot = findMatchingExtraWriteRoot(absolutePath, extraWriteRoots);
+      if (extraRoot) {
+        const resolved = path.resolve(absolutePath);
+        const dir = path.dirname(resolved);
+        await fs.mkdir(dir, { recursive: true });
+        await fs.writeFile(resolved, content, "utf-8");
+        return;
+      }
       const relative = toRelativePathInRoot(root, absolutePath);
       await writeFileWithinRoot({
         rootDir: root,
@@ -844,6 +899,12 @@ function createHostEditOperations(root: string, options?: { workspaceOnly?: bool
       });
     },
     access: async (absolutePath: string) => {
+      const extraRoot = findMatchingExtraWriteRoot(absolutePath, extraWriteRoots);
+      if (extraRoot) {
+        const resolved = path.resolve(absolutePath);
+        await fs.access(resolved);
+        return;
+      }
       let relative: string;
       try {
         relative = toRelativePathInRoot(root, absolutePath);
